@@ -1,0 +1,104 @@
+import socket
+import json
+import requests
+from datetime import datetime
+
+# ⚙️ Konfiguracja serwera TCP
+TCP_IP = '0.0.0.0'
+TCP_PORT = 9000
+BUFFER_SIZE = 4096
+
+# 🌐 Adres API Flask
+API_BASE = "http://localhost:8080"
+
+def build_order(data):
+    """
+    Buduje pełne zamówienie w formacie zgodnym z API Flask (/api/order)
+    """
+    order = {
+        "SPR_HEADER": [
+            {
+                "FIRM_NR": "MAGH",
+                "CUSTOMER_NR": "MAGH",
+                "C_ORDER_NR": "identyfikator_korelacyjny",
+                "DATE_SHIPPING": datetime.utcnow().strftime("%Y/%m/%d"),
+                "WH_NR": "MAGH",
+                "SPR_ITEM": [
+                    {
+                        "POSITION_NR": data.get("POSITION_NR", "0"),
+                        "PRODUCT_NR": data.get("PRODUCT_NR", ""),
+                        "PROD_SERIAL_NR": data.get("PROD_SERIAL_NR", ""),
+                        "BU_QUANTITY": data.get("BU_QUANTITY", "0")
+                    }
+                ]
+            }
+        ]
+    }
+    return order
+
+def handle_client(conn, addr):
+    try:
+        print(f"📥 Połączono z: {addr}")
+        data = conn.recv(BUFFER_SIZE)
+        if not data:
+            conn.close()
+            return
+
+        # 🔹 Odczyt JSON z TCP
+        tcp_data = json.loads(data.decode("utf-8"))
+        print(f"📦 Odebrano dane TCP: {tcp_data}")
+
+        # 🔹 Budowanie żądania POST /api/order
+        order_payload = build_order(tcp_data)
+        print(f"➡️ Wysyłanie do Flask /api/order: {order_payload}")
+
+        post_resp = requests.post(f"{API_BASE}/api/order", json=order_payload)
+        post_json = post_resp.json()
+        print(f"✅ Odpowiedź POST: {post_json}")
+
+        sscc = post_json.get("sscc")
+        if not sscc:
+            err = {"error": "Brak pola SSCC w odpowiedzi z API"}
+            conn.send(json.dumps(err, ensure_ascii=False).encode("utf-8"))
+            return
+
+        # 🔹 Wykonaj GET /api/order/<sscc>
+        get_resp = requests.get(f"{API_BASE}/api/order/{sscc}")
+        print(f"➡️ GET /api/order/{sscc} → status {get_resp.status_code}")
+
+        if get_resp.status_code != 200:
+            conn.send(get_resp.text.encode("utf-8"))
+            return
+
+        # 🔹 Zwracamy tylko wybrane pola
+        full_order = get_resp.json()
+        filtered_order = {
+            "sscc": full_order.get("sscc"),
+            "picking_date": full_order.get("picking_date"),
+            "gross_weight_kg": full_order.get("gross_weight_kg")
+        }
+
+        print(f"📤 Wysyłanie do klienta TCP (wybrane pola): {filtered_order}")
+        conn.send(json.dumps(filtered_order, ensure_ascii=False).encode("utf-8"))
+
+    except Exception as e:
+        error_msg = {"error": str(e)}
+        conn.send(json.dumps(error_msg, ensure_ascii=False).encode("utf-8"))
+    finally:
+        conn.close()
+        print(f"❌ Rozłączono z: {addr}")
+
+def start_tcp_server():
+    server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server_socket.bind((TCP_IP, TCP_PORT))
+    server_socket.listen(5)
+    print("=" * 60)
+    print(f"🚀 Serwer TCP uruchomiony na {TCP_IP}:{TCP_PORT}")
+    print("=" * 60)
+
+    while True:
+        conn, addr = server_socket.accept()
+        handle_client(conn, addr)
+
+if __name__ == "__main__":
+    start_tcp_server()
